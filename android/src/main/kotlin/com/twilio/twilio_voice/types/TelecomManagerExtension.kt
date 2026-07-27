@@ -30,10 +30,23 @@ object TelecomManagerExtension {
      */
     @RequiresPermission(value = "android.permission.READ_PHONE_STATE")
     fun TelecomManager.registerPhoneAccount(ctx: Context, phoneAccountHandle: PhoneAccountHandle) {
-        if (hasCallCapableAccount(ctx, phoneAccountHandle.componentName.className)) {
-            // phone account already registered
-            Log.d("TelecomManager", "registerPhoneAccount: phone account already re-registering.")
-//            return
+        // Upgrade-in-place: devices that installed an older build may still have a
+        // CALL_PROVIDER-based account registered under the same handle. Registering the same
+        // handle with changed capabilities is not reliable (it can throw or keep the stale
+        // capabilities), so unregister the old account first if it is not self-managed.
+        val existingAccount = getPhoneAccount(phoneAccountHandle)
+        if (existingAccount != null) {
+            if (existingAccount.hasCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)) {
+                // phone account already registered with the correct capabilities, re-registering is harmless
+                Log.d("TelecomManager", "registerPhoneAccount: self-managed phone account already registered, re-registering.")
+            } else {
+                Log.d("TelecomManager", "registerPhoneAccount: found legacy (non self-managed) phone account, unregistering before re-registering as self-managed.")
+                try {
+                    unregisterPhoneAccount(phoneAccountHandle)
+                } catch (e: Exception) {
+                    Log.e("TelecomManager", "registerPhoneAccount: failed to unregister legacy phone account: ${e.message}")
+                }
+            }
         }
 
         val label = ctx.getString(R.string.phone_account_name).apply {
@@ -47,9 +60,13 @@ object TelecomManagerExtension {
             }
         }
 
-        // register phone account
+        // Register a SELF-MANAGED phone account: it is auto-enabled by Telecom on registration,
+        // so the user does not have to manually enable the account in Settings -> Calling accounts
+        // (parity with WhatsApp/Teams). NOTE: CAPABILITY_SELF_MANAGED must be used alone -
+        // combining it with CALL_PROVIDER/CONNECTION_MANAGER/CALL_SUBJECT throws an
+        // IllegalArgumentException at registration.
         val phoneAccount = PhoneAccount.builder(phoneAccountHandle, label)
-            .setCapabilities(PhoneAccount.CAPABILITY_CALL_PROVIDER or PhoneAccount.CAPABILITY_CONNECTION_MANAGER or PhoneAccount.CAPABILITY_CALL_SUBJECT)
+            .setCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)
             .setShortDescription(description)
 //            .addSupportedUriScheme(TVConnectionService.TWI_SCHEME)
             .setIcon(Icon.createWithResource(ctx, ctx.applicationInfo.icon))
@@ -88,11 +105,18 @@ object TelecomManagerExtension {
      * Check if a phone account has been registered with the system telecom manager
      * @param ctx application context
      * @param name The name of the componentName Class (i.e. ConnectionService)
+     *
+     * NOTE: [TelecomManager.getCallCapablePhoneAccounts] EXCLUDES self-managed phone accounts,
+     * so this performs a direct [TelecomManager.getPhoneAccount] lookup for the app's own
+     * phone account handle instead (requires READ_PHONE_NUMBERS).
      */
     @RequiresPermission(value = "android.permission.READ_PHONE_STATE")
     fun TelecomManager.hasCallCapableAccount(ctx: Context, name: String): Boolean {
         if (!canReadPhoneState(ctx)) return false
-        return callCapablePhoneAccounts.any { it.componentName.className == name }
+        if (!canReadPhoneNumbers(ctx)) return false
+        val phoneAccountHandle = getPhoneAccountHandle(ctx)
+        if (phoneAccountHandle.componentName.className != name) return false
+        return getPhoneAccount(phoneAccountHandle) != null
     }
 
     /**

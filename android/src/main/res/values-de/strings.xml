@@ -2,4 +2,6 @@
 <resources>
     <string name="cancel">Stornieren</string>
     <string name="proceed">Fortfahren</string>
+    <string name="answer">Annehmen</string>
+    <string name="decline">Ablehnen</string>
 </resources>

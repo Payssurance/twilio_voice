@@ -44,9 +44,31 @@ class TVCallInviteConnection(
         setCallParameters(callParams)
     }
 
+    /**
+     * Called by Telecom for SELF-MANAGED phone accounts when the app should show its own
+     * incoming call UI. Self-managed accounts do NOT get the system phone (Dialer) incoming
+     * call screen - post a full-screen, high-priority incoming call notification instead.
+     */
+    override fun onShowIncomingCallUi() {
+        super.onShowIncomingCallUi()
+        Log.d(TAG, "onShowIncomingCallUi: posting incoming call notification")
+        val caller = getCallParameters()?.from ?: callInvite.from ?: "Unknown caller"
+        TVIncomingCallNotification.showIncomingCallNotification(context, callInvite.callSid, caller)
+    }
+
+    override fun onStateChanged(state: Int) {
+        super.onStateChanged(state)
+        // Once the call leaves the ringing state (answered, rejected, cancelled, missed), the
+        // incoming call notification is stale - remove it.
+        if (state != STATE_NEW && state != STATE_RINGING) {
+            TVIncomingCallNotification.cancel(context, callInvite.callSid)
+        }
+    }
+
     override fun onAnswer() {
         Log.d(TAG, "onAnswer: onAnswer")
         super.onAnswer()
+        TVIncomingCallNotification.cancel(context, callInvite.callSid)
         twilioCall = callInvite.accept(context, this)
         onAction?.onChange(TVNativeCallActions.ACTION_ANSWERED, Bundle().apply {
             putParcelable(TVBroadcastReceiver.EXTRA_CALL_INVITE, callInvite)
@@ -67,6 +89,7 @@ class TVCallInviteConnection(
     override fun onReject() {
         Log.d(TAG, "onReject: onReject")
         super.onReject()
+        TVIncomingCallNotification.cancel(context, callInvite.callSid)
         callInvite.reject(context)
         // if the call was answered, then immediately rejected/ended, we need to disconnect the call also
         twilioCall?.let {

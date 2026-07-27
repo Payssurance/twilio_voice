@@ -272,7 +272,7 @@ class TVConnectionService : ConnectionService() {
                         Log.e(TAG, "onStartCommand: PhoneAccount is null, make sure to register one with `registerPhoneAccount()`")
                         return@let
                     }
-                    if(!phoneAccount.isEnabled) {
+                    if(!phoneAccount.isEnabled && !phoneAccount.hasCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)) {
                         Log.e(TAG, "onStartCommand: PhoneAccount is not enabled, prompt the user to enable the phone account by opening settings with `openPhoneAccountSettings()`")
                         return@let
                     }
@@ -283,8 +283,7 @@ class TVConnectionService : ConnectionService() {
                             TAG, "onCallInvite: No registered phone account for PhoneHandle $phoneAccountHandle.\n" +
                                     "Check the following:\n" +
                                     "- Have you requested READ_PHONE_STATE permissions\n" +
-                                    "- Have you registered a PhoneAccount \n" +
-                                    "- Have you activated the Calling Account?"
+                                    "- Have you registered a PhoneAccount"
                         )
                         callInvite.reject(applicationContext)
                         return@let
@@ -322,6 +321,20 @@ class TVConnectionService : ConnectionService() {
 
                     if(connection is TVCallInviteConnection) {
                         connection.acceptInvite()
+
+                        // Best-effort: bring the app to the foreground so the in-app call UI is
+                        // visible (e.g. when answering from the self-managed incoming call
+                        // notification). May be silently ignored on Android 10+ due to
+                        // background activity launch restrictions - the call still connects and
+                        // the ongoing-call notification remains tappable.
+                        try {
+                            applicationContext.packageManager.getLaunchIntentForPackage(applicationContext.packageName)?.let { launchIntent ->
+                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                applicationContext.startActivity(launchIntent)
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "onStartCommand: [ACTION_ANSWER] unable to bring app to foreground: ${e.message}")
+                        }
                     } else {
                         Log.e(TAG, "onStartCommand: [ACTION_ANSWER] could not find connection for callHandle: $callHandle")
                     }
@@ -387,7 +400,7 @@ class TVConnectionService : ConnectionService() {
                         Log.e(TAG, "onStartCommand: PhoneAccount is null, make sure to register one with `registerPhoneAccount()`")
                         return@let
                     }
-                    if(!phoneAccount.isEnabled) {
+                    if(!phoneAccount.isEnabled && !phoneAccount.hasCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)) {
                         Log.e(TAG, "onStartCommand: PhoneAccount is not enabled, prompt the user to enable the phone account by opening settings with `openPhoneAccountSettings()`")
                         return@let
                     }

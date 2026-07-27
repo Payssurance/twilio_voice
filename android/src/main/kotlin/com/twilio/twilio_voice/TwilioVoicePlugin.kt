@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.telecom.CallAudioState
+import android.telecom.PhoneAccount
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.util.Log
@@ -1172,13 +1173,9 @@ class TwilioVoicePlugin : FlutterPlugin, MethodCallHandler, EventChannel.StreamH
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE)
         if (permissionResult == PackageManager.PERMISSION_GRANTED) {
             telecomManager?.let {
-                val enabledAccounts: List<PhoneAccountHandle> = it.callCapablePhoneAccounts
-                for (account in enabledAccounts) {
-                    if (account.componentName.className == TVConnectionService::class.java.name) {
-                        isConnected = true
-                        break
-                    }
-                }
+                // NOTE: callCapablePhoneAccounts excludes self-managed accounts, use a direct
+                // phone account handle lookup instead.
+                isConnected = it.hasCallCapableAccount(context, TVConnectionService::class.java.name)
             }
         }
         return isConnected
@@ -1205,18 +1202,14 @@ class TwilioVoicePlugin : FlutterPlugin, MethodCallHandler, EventChannel.StreamH
 
                 // Get PhoneAccount, if null it's not registered
                 val phoneAccount = tm.getPhoneAccount(phoneAccountHandle)
-                if (phoneAccount != null) {
-                    if (!phoneAccount.isEnabled) {
-                        Log.e(
-                            TVConnectionService.TAG,
-                            "onStartCommand: PhoneAccount is not enabled, prompt the user to enable the phone account by opening settings with `openPhoneAccountSettings()`"
-                        )
-                        return true
-                    }
-
-                    // account is ready to use
+                if (phoneAccount != null && phoneAccount.hasCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED)) {
+                    // account is ready to use. Self-managed phone accounts are auto-enabled by
+                    // Telecom on registration, no user interaction required.
                     return true
                 }
+                // If phoneAccount is non-null here it is a legacy (non self-managed) account -
+                // fall through to registerPhoneAccount which unregisters it and re-registers
+                // the account as self-managed.
 
                 // Get telecom manager
 //                if (!tm.canReadPhoneState(ctx)) {
@@ -1517,7 +1510,10 @@ class TwilioVoicePlugin : FlutterPlugin, MethodCallHandler, EventChannel.StreamH
                 }
 
                 return tm.getPhoneAccount(phoneAccountHandle).let {
-                    it != null && it.isEnabled;
+                    // Self-managed phone accounts are auto-enabled by Telecom on registration.
+                    // `isEnabled` should already report true for them, but be defensive: a
+                    // registered self-managed account never requires manual enablement.
+                    it != null && (it.isEnabled || it.hasCapabilities(PhoneAccount.CAPABILITY_SELF_MANAGED));
                 }
             } ?: run {
                 Log.e(TAG, "Telecom Manager is null, cannot check if registered phone account")
