@@ -44,6 +44,14 @@ class TVConnectionService : ConnectionService() {
 
         val activeConnections = HashMap<String, TVCallConnection>()
 
+        /**
+         * Outgoing connections that have been created via [Voice.connect] but not yet
+         * reported RINGING/CONNECTED by the Twilio SDK. Until that first callback the
+         * call has no stable SID, so it cannot live in [activeConnections] — but it IS
+         * already a live call attempt that [ACTION_HANGUP] must be able to cancel.
+         */
+        val pendingOutgoingConnections = mutableListOf<TVCallConnection>()
+
         val TWI_SCHEME: String = "twi"
 
         val SERVICE_TYPE_MICROPHONE: Int = 100
@@ -341,13 +349,19 @@ class TVConnectionService : ConnectionService() {
                 }
 
                 ACTION_HANGUP -> {
-                    val callHandle = it.getStringExtra(EXTRA_CALL_HANDLE) ?: getActiveCallHandle() ?: run {
-                        Log.e(TAG, "onStartCommand: ACTION_HANGUP is missing String EXTRA_CALL_HANDLE")
-                        return@let
-                    }
-
-                    getConnection(callHandle)?.disconnect() ?: run {
-                        Log.e(TAG, "onStartCommand: [ACTION_HANGUP] could not find connection for callHandle: $callHandle")
+                    val callHandle = it.getStringExtra(EXTRA_CALL_HANDLE) ?: getActiveCallHandle()
+                    if (callHandle != null) {
+                        getConnection(callHandle)?.disconnect() ?: run {
+                            Log.e(TAG, "onStartCommand: [ACTION_HANGUP] could not find connection for callHandle: $callHandle")
+                        }
+                    } else if (pendingOutgoingConnections.isNotEmpty()) {
+                        // Outgoing attempt that hasn't reported RINGING yet: no stable
+                        // SID, invisible to the handle lookup — but the Twilio call is
+                        // live and must be cancellable or the callee keeps ringing
+                        // (and the mic stays captured) after the user hung up.
+                        pendingOutgoingConnections.toList().forEach { pending -> pending.disconnect() }
+                    } else {
+                        Log.e(TAG, "onStartCommand: [ACTION_HANGUP] no active or pending connections to hang up")
                     }
                 }
 
@@ -589,12 +603,16 @@ class TVConnectionService : ConnectionService() {
         // create Voice SDK call
         connection.twilioCall = Voice.connect(applicationContext, connectOptions, connection)
 
+        // Track until the SDK reports RINGING/CONNECTED (see pendingOutgoingConnections doc)
+        pendingOutgoingConnections.add(connection)
+
         // create storage instance for call parameters
         val mStorage: Storage = StorageImpl(applicationContext)
 
         // Set call state listener, applies non-temporary Call SID when call is ringing or connected (i.e. when assigned by Twilio)
         val onCallStateListener: CompletionHandler<Call.State> = CompletionHandler { state ->
             if (state == Call.State.RINGING || state == Call.State.CONNECTED) {
+                pendingOutgoingConnections.remove(connection)
                 val call = connection.twilioCall!!
                 val callSid = call.sid!!
 
@@ -614,6 +632,7 @@ class TVConnectionService : ConnectionService() {
 
         // Set call disconnected listener, removes connection from active connections when call is disconnected
         val onCallInitializingDisconnectedListener: CompletionHandler<DisconnectCause> = CompletionHandler {
+            pendingOutgoingConnections.remove(connection)
             connection.twilioCall?.let {
                 if (activeConnections.containsKey(it.sid)) {
                     activeConnections.remove(it.sid)

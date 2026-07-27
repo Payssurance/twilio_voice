@@ -200,7 +200,14 @@ open class TVCallConnection(
                 setRinging()
             }
             CallDirection.OUTGOING -> {
-                setInitialized()
+                // STATE_DIALING, not STATE_INITIALIZED: getActiveCallHandle()
+                // only matches ACTIVE/HOLDING/RINGING/DIALING, so an outgoing
+                // call left in INITIALIZED is invisible to ACTION_HANGUP (and
+                // every other handle-less action) for its entire ringing phase
+                // — hanging up would silently no-op while the call (and mic)
+                // stayed live. DIALING is also the semantically correct Telecom
+                // state for an outgoing call awaiting answer.
+                setDialing()
             }
         }
         onCallStateListener?.withValue(call.state)
