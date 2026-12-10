@@ -47,6 +47,19 @@ public class SwiftTwilioVoicePlugin: NSObject, FlutterPlugin,  FlutterStreamHand
     
     private var activeCalls: [UUID: CXCall] = [:]
     
+    /// WeaveIn (TRUS-1187): set by the host app before the plugin registers when
+    /// the HOST owns the app's one PKPushRegistry. An app has a single VoIP token
+    /// and every VoIP push goes to whichever registry asked for it, so the host
+    /// creates it in `didFinishLaunching` (a VoIP push can cold-launch the app in
+    /// the background, before any Flutter engine or plugin exists), routes its own
+    /// pushes itself and forwards Twilio's - and the credentials - to `shared`
+    /// through the public PKPushRegistryDelegate methods below. With it set, this
+    /// plugin's registry stays inert (no delegate, no push types).
+    public static var hostOwnsPushRegistry = false
+
+    /// The registered plugin instance (nil until a Flutter engine registers it).
+    public private(set) static weak var shared: SwiftTwilioVoicePlugin?
+
     static var appName: String {
         get {
             return (Bundle.main.infoDictionary!["CFBundleName"] as? String) ?? "Define CFBundleName"
@@ -68,13 +81,16 @@ public class SwiftTwilioVoicePlugin: NSObject, FlutterPlugin,  FlutterStreamHand
         
         //super.init(coder: aDecoder)
         super.init()
+        SwiftTwilioVoicePlugin.shared = self
         callObserver.setDelegate(self, queue: DispatchQueue.main)
         
         callKitProvider.setDelegate(self, queue: nil)
         _ = updateCallKitIcon(icon: defaultIcon)
         
-        voipRegistry.delegate = self
-        voipRegistry.desiredPushTypes = Set([PKPushType.voIP])
+        if !SwiftTwilioVoicePlugin.hostOwnsPushRegistry {
+            voipRegistry.delegate = self
+            voipRegistry.desiredPushTypes = Set([PKPushType.voIP])
+        }
         
         UNUserNotificationCenter.current().delegate = self
 
